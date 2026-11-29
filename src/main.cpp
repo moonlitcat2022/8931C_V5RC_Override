@@ -8,8 +8,12 @@
 #include "pros/misc.hpp"
 #include "pros/motors.hpp"
 #include "pros/rotation.hpp"
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+
+// Auton paths (maybe easier to use human-created paths instead of pure pursuit??)
+ASSET(left_start_to_toggle_txt);
 
 // Master controller used by the driver-control loop.
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
@@ -29,6 +33,48 @@ pros::adi::DigitalOut redLEDG('G');
 pros::adi::DigitalOut greenLEDF('F');
 pros::adi::DigitalOut redLEDE('E');
 pros::adi::DigitalOut redLEDC('C');
+
+enum class LedStatus : std::uint8_t {
+	STARTUP,
+	READY,
+	RUNNING,
+	FAULT
+};
+
+std::atomic<LedStatus> ledStatus{LedStatus::STARTUP};
+
+void ledStatusTask() {
+	while (true) {
+		bool greenH = false;
+		bool greenF = false;
+		bool red = false;
+
+		switch (ledStatus.load(std::memory_order_relaxed)) {
+			case LedStatus::STARTUP:
+				greenH = (pros::millis() / 500) % 2 == 0;
+				greenF = !greenH;
+				break;
+			case LedStatus::READY:
+				greenH = true;
+				greenF = true;
+				break;
+			case LedStatus::RUNNING:
+				greenH = (pros::millis() % 1000) < 150;
+				greenF = greenH;
+				break;
+			case LedStatus::FAULT:
+				red = true;
+				break;
+		}
+
+		greenLEDH.set_value(greenH);
+		greenLEDF.set_value(greenF);
+		redLEDG.set_value(red);
+		redLEDE.set_value(red);
+		redLEDC.set_value(red);
+		pros::delay(50);
+	}
+}
 
 // Calibrate this as toggle-motor rotations per inch of lift travel.
 double armMotorRotationsPerInch = 1.0;
@@ -118,42 +164,30 @@ enum class AllianceColor {
 	BLUE
 };
 
+//poses for auton starts
+	/* 
+	* to find the correct starting positions, do the following:
+	* 1. VEX GPS uses a really weird coordinate system. Make sure to account for the dimentions of the robot and its tracking centre.
+	* 2. find the robot's theta (heading) by checking which way it will be facing
+	* PLEASE DONT CHANGE WITHOUT CONSULTING ME (ZACH) OR YOU WILL PROBABLY BREAK EVERYTHING!!  
+	*/
+lemlib::Pose leftStart(0, -64, 0);
+lemlib::Pose rightStart(-60, -37, 0);
+lemlib::Pose skillsStart(0, 0, 0);
+
 // Add each autonomous routine's LemLib commands in its corresponding function.
 void noAuton(AllianceColor) {
-	lemlib::Pose poseA(0, -64, 0);
-	chassis.setPose(poseA);
-	chassis.moveToPoint(0, -50, 2000, {}, false);
-	chassis.moveToPose(1, -50, 90, 4000, {.forwards = false});
+	pros::delay(1000); // do nothing for 1 second (self explanatory)
 }
 void leftStartAuton(AllianceColor) {
-	chassis.moveToPoint(0, 5, 2000, {}, false);
-	chassis.moveToPose(20, 15, 90, 4000, {.forwards = false});
+	chassis.setPose(leftStart);
 }
 void rightStartAuton(AllianceColor) {
-	chassis.moveToPoint(0, 5, 2000, {}, false);
-	chassis.moveToPose(20, 15, 90, 4000, {.forwards = false});
+	chassis.setPose(rightStart);
 }
 void skillsAuton(AllianceColor) {
-	chassis.moveToPoint(0, 5, 2000, {}, false);
-	chassis.moveToPose(20, 15, 90, 4000, {.forwards = false});
-}
+	chassis.setPose(skillsStart);
 
-void randomBlink() {
-    // Seed the random number generator using the brain's uptime
-    srand(pros::millis());
-
-    // Group the LEDs into an array to loop through them easily
-    pros::adi::DigitalOut leds[] = {greenLEDH, redLEDG, greenLEDF, redLEDE, redLEDC};
-
-    while (true) {
-        for (int i = 0; i < 5; i++) {
-            // Randomly pick true (1) or false (0) for each LED
-            leds[i].set_value(rand() % 2);
-        }
-
-        // Rapid delay in milliseconds (lower = faster)
-        pros::delay(50);
-    }
 }
 
 // Each selector entry pairs a display label with its autonomous routine.
@@ -212,13 +246,23 @@ void confirmAuton() {
  * Initialize the brain display and its autonomous selector controls.
  */
 void initialize() {
+	if (pros::Task::create(ledStatusTask, TASK_PRIORITY_DEFAULT, TASK_STACK_DEPTH_MIN, "LED status") ==
+		nullptr) {
+		std::printf("Failed to start LED status task\n");
+		redLEDG.set_value(true);
+		redLEDE.set_value(true);
+		redLEDC.set_value(true);
+	}
+
 	chassis.calibrate();
 
 	if (armMotor.tare_position() == PROS_ERR) {
 		armBaselineCaptured = false;
+		ledStatus.store(LedStatus::FAULT, std::memory_order_relaxed);
 		std::printf("Failed to tare arm motor encoder\n");
 	} else {
 		armBaselineCaptured = true;
+		ledStatus.store(LedStatus::READY, std::memory_order_relaxed);
 	}
 
 	brain_ui::initialize({
@@ -227,11 +271,12 @@ void initialize() {
 		toggleAllianceColor,
 		getAutonSelection
 	});
-	randomBlink();
 }
 
-/** Disabled-state hook. Keep this empty unless disabled-only status or cleanup is needed. */
+/** Show ready status while disabled, unless startup detected a fault. */
 void disabled() {
+	ledStatus.store(armBaselineCaptured ? LedStatus::READY : LedStatus::FAULT,
+		std::memory_order_relaxed);
 }
 
 /**
@@ -240,6 +285,8 @@ void disabled() {
 void competition_initialize() {
 	selectorActive = true;
 	autonConfirmed = false;
+	ledStatus.store(armBaselineCaptured ? LedStatus::READY : LedStatus::FAULT,
+		std::memory_order_relaxed);
 	brain_ui::showSelection(getAutonSelection());
 }
 
@@ -248,6 +295,8 @@ void competition_initialize() {
  */
 void autonomous() {
 	selectorActive = false;
+	ledStatus.store(armBaselineCaptured ? LedStatus::RUNNING : LedStatus::FAULT,
+		std::memory_order_relaxed);
 	const AutonOption selected = autonOptions[selectedAuton];
 	const AllianceColor alliance = selectedColor;
 	brain_ui::showStatus("AUTONOMOUS", selected.name,
@@ -260,7 +309,9 @@ void autonomous() {
  */
 void opcontrol() {
 	selectorActive = false;
-	brain_ui::showStatus("DRIVER CONTROL", "Tank Drive", "Left/right sticks to drive");
+	ledStatus.store(armBaselineCaptured ? LedStatus::RUNNING : LedStatus::FAULT,
+		std::memory_order_relaxed);
+	brain_ui::showStatus("DRIVER CONTROL", "", "");
 
 	while (true) {
 		// Each joystick controls the matching side of the drivetrain.

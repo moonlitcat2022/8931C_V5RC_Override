@@ -1,6 +1,7 @@
 // IMPORTANT THINGS TO REMEMBER:
 // 1. Always include a delay ("pros::delay(20);" or similar) in loops as to not exhaust brain resources!
 #include "main.h"
+#include "brain_ui.hpp"
 #include "lemlib/api.hpp" // IWYU pragma: keep
 #include "lemlib/chassis/chassis.hpp"
 #include "liblvgl/llemu.h"
@@ -155,7 +156,7 @@ void randomBlink() {
     }
 }
 
-// Each selector entry pairs the LCD label with the routine to execute in autonomous mode.
+// Each selector entry pairs a display label with its autonomous routine.
 struct AutonOption {
 	const char* name;
 	void (*run)(AllianceColor);
@@ -175,49 +176,40 @@ AllianceColor selectedColor = AllianceColor::RED;
 bool autonConfirmed = false;
 bool selectorActive = true;
 
-// Refresh all LCD lines to show the current choice and button hints.
-void displayAutonSelection() {
-	char position[16];
-	char status[32];
-	std::snprintf(position, sizeof(position), "Auton %d/%d", selectedAuton + 1, autonCount);
-	std::snprintf(status, sizeof(status), "%s - %s",
-		autonConfirmed ? "Confirmed" : "Not Confirmed",
-		selectedColor == AllianceColor::RED ? "Red" : "Blue");
-	pros::c::lcd_set_text(0, position);
-	pros::c::lcd_set_text(1, autonOptions[selectedAuton].name);
-	pros::c::lcd_set_text(2, "Left: Next Auton");
-	pros::c::lcd_set_text(3, selectedColor == AllianceColor::RED ? "Right: Switch Blue" : "Right: Switch Red");
-	pros::c::lcd_set_text(4, autonConfirmed ? "Centre: Undo" : "Centre: Confirm");
-	pros::c::lcd_set_text(5, status);
+brain_ui::AutonSelection getAutonSelection() {
+	return {
+		selectedAuton,
+		autonCount,
+		autonOptions[selectedAuton].name,
+		autonConfirmed,
+		selectedColor == AllianceColor::RED
+	};
 }
 
-// LCD left button: cycle through routines, wrapping at the ends.
+// Touch control: cycle through routines, wrapping at the ends.
 void selectNextAuton() {
 	if (!selectorActive) return;
 	selectedAuton = (selectedAuton + 1) % autonCount;
 	autonConfirmed = false;
-	displayAutonSelection();
 }
 
-// LCD right button: toggle the alliance color.
+// Touch control: toggle the alliance color.
 void toggleAllianceColor() {
 	if (!selectorActive) return;
 	selectedColor = selectedColor == AllianceColor::RED
 		? AllianceColor::BLUE
 		: AllianceColor::RED;
 	autonConfirmed = false;
-	displayAutonSelection();
 }
 
-// LCD centre button toggles the confirmation message; it does not prevent later changes.
+// Touch control toggles the confirmation message without preventing later changes.
 void confirmAuton() {
 	if (!selectorActive) return;
 	autonConfirmed = !autonConfirmed;
-	displayAutonSelection();
 }
 
 /**
- * Initialize the LCD selector and register callbacks for its three buttons.
+ * Initialize the brain display and its autonomous selector controls.
  */
 void initialize() {
 	chassis.calibrate();
@@ -229,11 +221,12 @@ void initialize() {
 		armBaselineCaptured = true;
 	}
 
-	pros::c::lcd_initialize();
-	pros::c::lcd_register_btn0_cb(selectNextAuton);
-	pros::c::lcd_register_btn1_cb(confirmAuton);
-	pros::c::lcd_register_btn2_cb(toggleAllianceColor);
-	displayAutonSelection();
+	brain_ui::initialize({
+		selectNextAuton,
+		confirmAuton,
+		toggleAllianceColor,
+		getAutonSelection
+	});
 	randomBlink();
 }
 
@@ -247,7 +240,7 @@ void disabled() {
 void competition_initialize() {
 	selectorActive = true;
 	autonConfirmed = false;
-	displayAutonSelection();
+	brain_ui::showSelection(getAutonSelection());
 }
 
 /**
@@ -257,9 +250,8 @@ void autonomous() {
 	selectorActive = false;
 	const AutonOption selected = autonOptions[selectedAuton];
 	const AllianceColor alliance = selectedColor;
-	pros::c::lcd_set_text(0, "Running Auton:");
-	pros::c::lcd_set_text(1, selected.name);
-	pros::c::lcd_set_text(2, alliance == AllianceColor::RED ? "Alliance: Red" : "Alliance: Blue");
+	brain_ui::showStatus("AUTONOMOUS", selected.name,
+		alliance == AllianceColor::RED ? "RED ALLIANCE" : "BLUE ALLIANCE");
 	selected.run(alliance);
 }
 
@@ -268,7 +260,7 @@ void autonomous() {
  */
 void opcontrol() {
 	selectorActive = false;
-	pros::c::lcd_set_text(0, "Driver Control");
+	brain_ui::showStatus("DRIVER CONTROL", "Tank Drive", "Left/right sticks to drive");
 
 	while (true) {
 		// Each joystick controls the matching side of the drivetrain.

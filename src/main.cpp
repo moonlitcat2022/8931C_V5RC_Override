@@ -4,7 +4,7 @@
 #include "brain_ui.hpp"
 #include "lemlib/api.hpp" // IWYU pragma: keep
 #include "lemlib/chassis/chassis.hpp"
-#include "liblvgl/llemu.h"
+// #include "liblvgl/llemu.h"
 #include "pros/misc.hpp"
 #include "pros/motors.hpp"
 #include "pros/rotation.hpp"

@@ -1,4 +1,6 @@
 #include "brain_ui.hpp"
+//idk why clangd hates this but it does
+//i mean liblvgl is in fact used here so it is needed but clangd is just being dumb and wants it removed for some reason???
 #include "liblvgl/lvgl.h"
 #include <cstdio>
 

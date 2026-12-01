@@ -1,7 +1,7 @@
 {
   "py/object": "pros.conductor.project.Project",
   "py/state": {
-    "project_name": "v2.2.0",
+    "project_name": "v2.3.1",
     "target": "v5",
     "templates": {
       "LemLib": {

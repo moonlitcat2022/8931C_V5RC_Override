@@ -1,6 +1,8 @@
 #ifndef BRAIN_UI_HPP
 #define BRAIN_UI_HPP
 
+#include <cstdint>
+
 namespace brain_ui {
 
 struct AutonSelection {
@@ -11,11 +13,22 @@ struct AutonSelection {
 	bool redAlliance;
 };
 
+struct DebugData {
+	float xInches;
+	float yInches;
+	float thetaDegrees;
+	double imuHeadingDegrees;
+	bool imuCalibrating;
+	std::int32_t verticalRotationCentidegrees;
+	std::int32_t horizontalRotationCentidegrees;
+};
+
 struct Actions {
 	void (*nextAuton)();
 	void (*toggleConfirmation)();
 	void (*toggleAlliance)();
 	AutonSelection (*getSelection)();
+	DebugData (*getDebugData)();
 };
 
 void initialize(Actions actions);

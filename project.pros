@@ -1,7 +1,7 @@
 {
   "py/object": "pros.conductor.project.Project",
   "py/state": {
-    "project_name": "v2.3.1",
+    "project_name": "v3.0.0",
     "target": "v5",
     "templates": {
       "LemLib": {
@@ -635,9 +635,9 @@
       }
     },
     "upload_options": {
-      "description": "New auton logic",
-      "icon": "ufo",
-      "slot": 2
+      "description": "Now with a functioning arm!",
+      "icon": "planet",
+      "slot": 1
     },
     "use_early_access": false
   }

@@ -5,29 +5,44 @@
 #include "lemlib/api.hpp" // IWYU pragma: keep
 #include "lemlib/chassis/chassis.hpp"
 // #include "liblvgl/llemu.h"
+#include "pros/llemu.hpp"
 #include "pros/misc.hpp"
 #include "pros/motors.hpp"
 #include "pros/rotation.hpp"
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 
-// Auton paths (maybe easier to use human-created paths instead of pure pursuit??)
+// Auton paths (maybe easier to use human-created paths instead of pure pursuit?? consider later)
 ASSET(left_start_to_toggle_txt);
 
-// Master controller used by the driver-control loop.
+// Master controller used by the driver-control loop. 
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
+// remember kids, using two controllers is legal 
 
 // Drive motors, negative port reverses a motor.
-pros::MotorGroup right_mg({9, 1}, pros::v5::MotorGears::green);
+pros::MotorGroup right_mg({9, 2}, pros::v5::MotorGears::green);
 pros::MotorGroup left_mg({-20, -12}, pros::v5::MotorGears::green);
 
 // Green-cartridge motor for the toggle and lift.
-//the naming here is quite confusing and will be fixed soonish
-pros::Motor armMotor(8, pros::v5::MotorGears::blue, pros::v5::MotorUnits::rotations);
+//the naming here is a bit confusing and will be fixed soonish
+pros::MotorGroup armMotor({8, 16}, pros::v5::MotorGears::green, pros::v5::MotorUnits::rotations);
+
 pros::Motor clawMotor(15, pros::v5::MotorGears::blue, pros::v5::MotorUnits::rotations);
 
-//LEDs
+constexpr int armMaxPower = 80;
+constexpr int armSlewStep = 6;
+constexpr std::int32_t armHoldVelocity = 40;
+
+int rampArmPower(int currentPower, int targetPower) {
+	const int difference = targetPower - currentPower;
+	if (difference > armSlewStep) return currentPower + armSlewStep;
+	if (difference < -armSlewStep) return currentPower - armSlewStep;
+	return targetPower;
+}
+
+//leds go blinky blinky
 pros::adi::DigitalOut greenLEDH('H');
 pros::adi::DigitalOut redLEDG('G');
 pros::adi::DigitalOut greenLEDF('F');
@@ -80,6 +95,7 @@ void ledStatusTask() {
 double armMotorRotationsPerInch = 1.0;
 // Set this to the lift's consistent physical height when the robot initializes.
 double armBaselineHeightInches = 0.0;
+double armBaselinePositionRotations = 0.0;
 bool armBaselineCaptured = false;
 
 // Move the arm by a relative distance in inches; positive inches follow the motor's positive direction.
@@ -96,11 +112,11 @@ std::int32_t moveArmToHeight(double heightInches, std::int32_t velocity = 100) {
 }
 
 // imu
-pros::Imu imu(2);
+pros::Imu imu(13);
 
 // rotation sensors for odometry
-pros::Rotation verticalRotationSensor(13);
-pros::Rotation horizontalRotationSensor(19);
+pros::Rotation verticalRotationSensor(19);
+pros::Rotation horizontalRotationSensor(6);
 
 // Tracking wheel diameter and offsets 
 constexpr float trackingWheelDiameter = 2.125;
@@ -220,6 +236,19 @@ brain_ui::AutonSelection getAutonSelection() {
 	};
 }
 
+brain_ui::DebugData getDebugData() {
+	const lemlib::Pose pose = chassis.getPose();
+	return {
+		pose.x,
+		pose.y,
+		pose.theta,
+		imu.get_heading(),
+		imu.is_calibrating(),
+		verticalRotationSensor.get_position(),
+		horizontalRotationSensor.get_position()
+	};
+}
+
 // Touch control: cycle through routines, wrapping at the ends.
 void selectNextAuton() {
 	if (!selectorActive) return;
@@ -246,12 +275,25 @@ void confirmAuton() {
  * Initialize the brain display and its autonomous selector controls.
  */
 void initialize() {
+	armMotor.set_brake_mode (pros::E_MOTOR_BRAKE_HOLD) ;
 	if (pros::Task::create(ledStatusTask, TASK_PRIORITY_DEFAULT, TASK_STACK_DEPTH_MIN, "LED status") ==
 		nullptr) {
 		std::printf("Failed to start LED status task\n");
 		redLEDG.set_value(true);
 		redLEDE.set_value(true);
 		redLEDC.set_value(true);
+	}
+
+	if (!pros::lcd::is_initialized() && !pros::lcd::initialize()) {
+		std::printf("Failed to initialize brain display\n");
+	} else {
+		brain_ui::initialize({
+			selectNextAuton,
+			confirmAuton,
+			toggleAllianceColor,
+			getAutonSelection,
+			getDebugData
+		});
 	}
 
 	chassis.calibrate();
@@ -261,16 +303,14 @@ void initialize() {
 		ledStatus.store(LedStatus::FAULT, std::memory_order_relaxed);
 		std::printf("Failed to tare arm motor encoder\n");
 	} else {
-		armBaselineCaptured = true;
-		ledStatus.store(LedStatus::READY, std::memory_order_relaxed);
+		armBaselinePositionRotations = armMotor.get_position();
+		armBaselineCaptured = std::isfinite(armBaselinePositionRotations);
+		ledStatus.store(armBaselineCaptured ? LedStatus::READY : LedStatus::FAULT,
+			std::memory_order_relaxed);
+		if (!armBaselineCaptured) {
+			std::printf("Failed to capture arm baseline position\n");
+		}
 	}
-
-	brain_ui::initialize({
-		selectNextAuton,
-		confirmAuton,
-		toggleAllianceColor,
-		getAutonSelection
-	});
 }
 
 /** Show ready status while disabled, unless startup detected a fault. */
@@ -312,6 +352,16 @@ void opcontrol() {
 	ledStatus.store(armBaselineCaptured ? LedStatus::RUNNING : LedStatus::FAULT,
 		std::memory_order_relaxed);
 	brain_ui::showStatus("DRIVER CONTROL", "", "");
+	int armPower = 0;
+	double armLowerLimit = armBaselinePositionRotations;
+	const double initialArmPosition = armMotor.get_position();
+	if (std::isfinite(initialArmPosition) &&
+		initialArmPosition > armBaselinePositionRotations) {
+		armLowerLimit = initialArmPosition;
+	}
+	bool armHoldingAtLowerLimit = false;
+	bool armPositionReadFailureLogged = false;
+	bool armHoldFailureLogged = false;
 
 	while (true) {
 		// Each joystick controls the matching side of the drivetrain.
@@ -321,18 +371,60 @@ void opcontrol() {
 		// Send the joystick values to LemLib's tank-drive controller.
 		chassis.tank(leftY, rightY);
 
-		// R1 runs the toggle motor forward; R2 runs it in reverse.
+		// R1 raises the arm; R2 lowers it.
 		const bool r1Pressed = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
 		const bool r2Pressed = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
+		int armTargetPower = 0;
 		if (r1Pressed) {
-			armMotor.move(127);
+			armTargetPower = -armMaxPower;
 		} else if (r2Pressed) {
-			armMotor.move(-127);
+			armTargetPower = armMaxPower;
+		}
+		const double armPosition = armMotor.get_position();
+		if (!std::isfinite(armPosition)) {
+			if (armTargetPower > 0) armTargetPower = 0;
+			if (armPower > 0) armPower = 0;
+			if (armHoldingAtLowerLimit) {
+				armMotor.move(0);
+				armHoldingAtLowerLimit = false;
+			}
+			if (!armPositionReadFailureLogged) {
+				std::printf("Failed to read arm position; blocking downward movement\n");
+				armPositionReadFailureLogged = true;
+			}
+			armPower = rampArmPower(armPower, armTargetPower);
+			armMotor.move(armPower);
 		} else {
-			armMotor.move(0);
+			armPositionReadFailureLogged = false;
+			if (armLowerLimit > armBaselinePositionRotations &&
+				armPosition <= armBaselinePositionRotations) {
+				armLowerLimit = armBaselinePositionRotations;
+			}
+
+			if (armTargetPower >= 0 &&
+				(armHoldingAtLowerLimit || armPosition >= armLowerLimit)) {
+				armPower = 0;
+				if (!armHoldingAtLowerLimit) {
+					if (armMotor.move_absolute(armLowerLimit, armHoldVelocity) == PROS_ERR) {
+						if (!armHoldFailureLogged) {
+							std::printf("Failed to engage arm lower-limit hold\n");
+							armHoldFailureLogged = true;
+						}
+						armMotor.move(0);
+					} else {
+						armHoldingAtLowerLimit = true;
+						armHoldFailureLogged = false;
+					}
+				}
+			} else {
+				armHoldingAtLowerLimit = false;
+				armHoldFailureLogged = false;
+				armPower = rampArmPower(armPower, armTargetPower);
+				armMotor.move(armPower);
+			}
 		}
 
-		// Yield briefly so the loop does not consume the processor continuously.
+		// Yield briefly so the brain does not implode.
 		pros::delay(25);
 	}
 }
